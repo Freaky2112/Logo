@@ -1,0 +1,87 @@
+
+name: Logo Repository CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-images:
+    name: Validate Logo Collection
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install Pillow
+        run: pip install Pillow
+
+      - name: Validate image files
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          import xml.etree.ElementTree as ET
+
+          root = Path("Logo")
+
+          raster_extensions = {
+              ".png", ".jpg", ".jpeg", ".gif",
+              ".webp", ".bmp", ".tif", ".tiff"
+          }
+
+          image_extensions = raster_extensions | {".svg"}
+
+          if not root.exists():
+              raise SystemExit("ERROR: Logo directory not found!")
+
+          files = [
+              p for p in root.rglob("*")
+              if p.is_file()
+              and p.suffix.lower() in image_extensions
+          ]
+
+          if not files:
+              raise SystemExit("ERROR: No images found!")
+
+          errors = []
+          validated = 0
+
+          for path in files:
+              try:
+                  if path.stat().st_size == 0:
+                      raise ValueError("Empty file")
+
+                  if path.suffix.lower() == ".svg":
+                      ET.parse(path)
+                  else:
+                      with Image.open(path) as img:
+                          img.verify()
+
+                  print(f"OK: {path}")
+                  validated += 1
+
+              except Exception as error:
+                  errors.append(f"{path}: {error}")
+                  print(f"FAIL: {path}: {error}")
+
+          print(f"\nValidated: {validated}")
+          print(f"Failed: {len(errors)}")
+
+          if errors:
+              raise SystemExit(1)
+
+          print("\nAll logos passed validation!")
+          PY

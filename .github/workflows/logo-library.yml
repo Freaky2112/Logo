@@ -1,0 +1,50 @@
+name: Logo Library CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: logo-library-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Audit logo collection
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install image validation dependency
+        run: python -m pip install --upgrade Pillow
+
+      - name: Validate images and generate inventory
+        run: |
+          python scripts/logo_audit.py \
+            --logo-dir Logo \
+            --inventory LOGO-INVENTORY.md \
+            --max-size-mb 5
+
+      - name: Commit updated inventory
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: "chore: update logo inventory"
+          file_pattern: LOGO-INVENTORY.md
+          commit_user_name: github-actions[bot]
+          commit_user_email: 41898282+github-actions[bot]@users.noreply.github.com
