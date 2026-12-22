@@ -1,162 +1,196 @@
+
 #!/usr/bin/env python3
-"""Audit the Logo collection and generate a Markdown inventory."""
 
-from __future__ import annotations
-
+from pathlib import Path
+from collections import defaultdict
+from xml.etree import ElementTree as ET
+from PIL import Image
 import argparse
 import hashlib
-from collections import defaultdict
-from pathlib import Path
-from xml.etree import ElementTree as ET
 
-from PIL import Image, UnidentifiedImageError
+LOGO_DIR = Path("Logo")
+INVENTORY = Path("LOGO-INVENTORY.md")
+MAX_SIZE_MB = 5
 
-RASTER_EXTENSIONS = {
-    ".png", ".jpg", ".jpeg", ".gif", ".webp",
-    ".bmp", ".tif", ".tiff", ".ico"
+EXTENSIONS = {
+    ".png", ".jpg", ".jpeg", ".gif",
+    ".webp", ".bmp", ".tif", ".tiff",
+    ".ico", ".svg"
 }
-SVG_EXTENSION = ".svg"
-IMAGE_EXTENSIONS = RASTER_EXTENSIONS | {SVG_EXTENSION}
 
 
-def human_size(size: int) -> str:
-    value = float(size)
-    for unit in ("B", "KB", "MB", "GB"):
-        if value < 1024 or unit == "GB":
-            return f"{value:.1f} {unit}" if unit != "B" else f"{size} B"
-        value /= 1024
-    return f"{value:.1f} GB"
-
-
-def sha256(path: Path) -> str:
+def sha256(path):
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+
+    with path.open("rb") as file:
+        for chunk in iter(lambda: file.read(65536), b""):
             digest.update(chunk)
+
     return digest.hexdigest()
 
 
-def inspect_image(path: Path) -> tuple[str, str]:
-    """Return format and dimensions; validate the underlying image."""
-    if path.suffix.lower() == SVG_EXTENSION:
+def validate_image(path):
+    if path.suffix.lower() == ".svg":
         root = ET.parse(path).getroot()
+
         if root.tag.split("}")[-1].lower() != "svg":
-            raise ValueError("XML root element is not <svg>")
+            raise ValueError("Invalid SVG root element")
+
         return "SVG", "Vector"
 
-    try:
-        with Image.open(path) as image:
-            image.verify()
-        with Image.open(path) as image:
-            return image.format or path.suffix[1:].upper(), f"{image.width} × {image.height}"
-    except (UnidentifiedImageError, OSError) as exc:
-        raise ValueError(f"Invalid or unsupported image: {exc}") from exc
+    with Image.open(path) as image:
+        image.verify()
+
+    with Image.open(path) as image:
+        return (
+            image.format,
+            f"{image.width} x {image.height}"
+        )
 
 
-def markdown_escape(value: str) -> str:
-    return value.replace("|", r"\|").replace("\n", " ")
+def human_size(size):
+    for unit in ["B", "KB", "MB", "GB"]:
+        if size < 1024:
+            return f"{size:.1f} {unit}"
+        size /= 1024
+
+    return f"{size:.1f} TB"
 
 
-def main() -> int:
+def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--logo-dir", default="Logo", help="Directory containing logo assets")
-    parser.add_argument("--inventory", default="LOGO-INVENTORY.md", help="Generated Markdown inventory")
-    parser.add_argument("--max-size-mb", type=float, default=5.0, help="Maximum allowed file size in MB")
+
+    parser.add_argument(
+        "--remove-duplicates",
+        action="store_true"
+    )
+
     args = parser.parse_args()
 
-    root = Path(args.logo_dir)
-    inventory_path = Path(args.inventory)
-    max_bytes = int(args.max_size_mb * 1024 * 1024)
-
-    if not root.is_dir():
-        print(f"ERROR: Logo directory not found: {root}")
-        return 1
+    if not LOGO_DIR.is_dir():
+        raise SystemExit("ERROR: Logo directory not found")
 
     files = sorted(
-        path for path in root.rglob("*")
-        if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+        path for path in LOGO_DIR.rglob("*")
+        if path.is_file()
+        and path.suffix.lower() in EXTENSIONS
     )
 
     if not files:
-        print(f"ERROR: No supported images found in {root}")
-        return 1
+        raise SystemExit("ERROR: No images found")
 
-    errors: list[str] = []
-    warnings: list[str] = []
-    hashes: dict[str, list[Path]] = defaultdict(list)
-    rows: list[tuple[str, str, str, str, str]] = []
+    errors = []
+    hashes = defaultdict(list)
+    inventory = []
+
+    max_bytes = MAX_SIZE_MB * 1024 * 1024
 
     for path in files:
         relative = path.as_posix()
         size = path.stat().st_size
 
         if size == 0:
-            errors.append(f"{relative}: empty file")
+            errors.append(f"{relative}: Empty file")
             continue
 
         try:
-            image_format, dimensions = inspect_image(path)
-        except (ET.ParseError, OSError, ValueError) as exc:
-            errors.append(f"{relative}: {exc}")
+            image_format, dimensions = validate_image(path)
+        except Exception as error:
+            errors.append(f"{relative}: {error}")
             continue
 
         digest = sha256(path)
+
         hashes[digest].append(path)
 
         if size > max_bytes:
-            warnings.append(
-                f"{relative}: {human_size(size)} exceeds {args.max_size_mb:g} MB"
+            print(
+                f"WARNING: {relative} is "
+                f"{human_size(size)}"
             )
 
-        rows.append((
-            markdown_escape(relative),
-            image_format,
-            dimensions,
-            human_size(size),
-            digest[:12],
-        ))
-        print(f"OK: {relative} ({image_format}, {dimensions}, {human_size(size)})")
+        inventory.append({
+            "path": relative,
+            "format": image_format,
+            "dimensions": dimensions,
+            "size": human_size(size),
+            "hash": digest[:12]
+        })
 
-    duplicate_groups = [group for group in hashes.values() if len(group) > 1]
-    for group in duplicate_groups:
-        names = ", ".join(path.as_posix() for path in group)
-        errors.append(f"Duplicate image content: {names}")
+        print(f"OK: {relative}")
 
-    inventory_path.parent.mkdir(parents=True, exist_ok=True)
+    # Detect and optionally remove duplicates.
+    removed = set()
+
+    for digest, group in hashes.items():
+
+        if len(group) < 2:
+            continue
+
+        print("\nDUPLICATES FOUND:")
+
+        for path in group:
+            print(f"  {path}")
+
+        if args.remove_duplicates:
+            keep = group[0]
+
+            print(f"KEEPING: {keep}")
+
+            for duplicate in group[1:]:
+                print(f"REMOVING: {duplicate}")
+
+                duplicate.unlink()
+                removed.add(duplicate)
+        else:
+            errors.append(
+                "Duplicate files: " +
+                ", ".join(str(p) for p in group)
+            )
+
+    # Generate inventory without removed files.
+    inventory = [
+        item for item in inventory
+        if Path(item["path"]) not in removed
+    ]
+
     lines = [
         "# Logo Inventory",
         "",
-        "<!-- Automatically generated by scripts/logo_audit.py. Do not edit manually. -->",
+        "<!-- Automatically generated. Do not edit manually. -->",
         "",
-        f"**Images:** {len(rows)}  ",
-        f"**Maximum file size:** {args.max_size_mb:g} MB  ",
-        f"**Generated from:** `{root.as_posix()}/`",
+        f"Total logos: {len(inventory)}",
         "",
         "| File | Format | Dimensions | Size | SHA-256 |",
-        "|---|---|---:|---:|---|",
+        "|---|---|---|---|---|"
     ]
-    for row in rows:
-        lines.append("| " + " | ".join(row) + " |")
-    lines.append("")
-    inventory_path.write_text("\n".join(lines), encoding="utf-8")
 
-    print(f"\nInventory generated: {inventory_path}")
-    print(f"Images inventoried: {len(rows)}")
-    print(f"Duplicate groups: {len(duplicate_groups)}")
-    print(f"Files over size limit: {len(warnings)}")
+    for item in inventory:
+        lines.append(
+            f"| {item['path']} "
+            f"| {item['format']} "
+            f"| {item['dimensions']} "
+            f"| {item['size']} "
+            f"| `{item['hash']}` |"
+        )
 
-    for warning in warnings:
-        print(f"WARNING: {warning}")
+    INVENTORY.write_text(
+        "\n".join(lines) + "\n",
+        encoding="utf-8"
+    )
+
+    print("\nInventory generated!")
+    print(f"Logos: {len(inventory)}")
+    print(f"Duplicates removed: {len(removed)}")
 
     if errors:
         for error in errors:
             print(f"ERROR: {error}")
-        print(f"\nAudit failed with {len(errors)} error(s).")
-        return 1
 
-    print("\nAudit passed.")
-    return 0
+        raise SystemExit(1)
+
+    print("\nAll checks passed!")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
