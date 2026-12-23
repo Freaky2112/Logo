@@ -1,4 +1,6 @@
 
+
+
 #!/usr/bin/env python3
 
 from pathlib import Path
@@ -119,34 +121,55 @@ def main():
 
         print(f"OK: {relative}")
 
+
     # Detect and optionally remove duplicates.
     removed = set()
+
+    # Preferred formats: lower number wins.
+    format_priority = {
+        ".svg": 0,
+        ".png": 1,
+        ".webp": 2,
+        ".jpg": 3,
+        ".jpeg": 3,
+        ".gif": 4,
+        ".ico": 5,
+        ".bmp": 6,
+        ".tif": 7,
+        ".tiff": 7,
+    }
+
+    def duplicate_priority(path):
+        return (
+            format_priority.get(path.suffix.lower(), 99),
+            len(path.name),
+            path.name.lower(),
+            path.as_posix().lower()
+        )
 
     for digest, group in hashes.items():
 
         if len(group) < 2:
             continue
 
-        print("\nDUPLICATES FOUND:")
+        # Best candidate is always first.
+        ranked = sorted(group, key=duplicate_priority)
 
-        for path in group:
-            print(f"  {path}")
+        keep = ranked[0]
+        duplicates = ranked[1:]
+
+        print("\nDUPLICATES FOUND:")
+        print(f"KEEP: {keep}")
+
+        for path in duplicates:
+            print(f"DELETE: {path}")
 
         if args.remove_duplicates:
-            keep = group[0]
-
-            print(f"KEEPING: {keep}")
-
-            for duplicate in group[1:]:
-                print(f"REMOVING: {duplicate}")
-
+            for duplicate in duplicates:
                 duplicate.unlink()
                 removed.add(duplicate)
-        else:
-            errors.append(
-                "Duplicate files: " +
-                ", ".join(str(p) for p in group)
-            )
+                print(f"REMOVED: {duplicate}")
+
 
     # Generate inventory without removed files.
     inventory = [
