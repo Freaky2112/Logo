@@ -1,6 +1,4 @@
 
-
-
 #!/usr/bin/env python3
 
 from pathlib import Path
@@ -20,6 +18,19 @@ EXTENSIONS = {
     ".ico", ".svg"
 }
 
+FORMAT_PRIORITY = {
+    ".svg": 0,
+    ".png": 1,
+    ".webp": 2,
+    ".jpg": 3,
+    ".jpeg": 3,
+    ".gif": 4,
+    ".ico": 5,
+    ".bmp": 6,
+    ".tif": 7,
+    ".tiff": 7,
+}
+
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -32,6 +43,7 @@ def sha256(path):
 
 
 def validate_image(path):
+
     if path.suffix.lower() == ".svg":
         root = ET.parse(path).getroot()
 
@@ -51,20 +63,36 @@ def validate_image(path):
 
 
 def human_size(size):
+
     for unit in ["B", "KB", "MB", "GB"]:
         if size < 1024:
             return f"{size:.1f} {unit}"
+
         size /= 1024
 
     return f"{size:.1f} TB"
 
 
+def duplicate_priority(path):
+
+    return (
+        FORMAT_PRIORITY.get(path.suffix.lower(), 99),
+        len(path.name),
+        path.name.lower(),
+        path.as_posix().lower()
+    )
+
+
 def main():
-    parser = argparse.ArgumentParser()
+
+    parser = argparse.ArgumentParser(
+        description="Freaky's Logo Collection Auditor"
+    )
 
     parser.add_argument(
         "--remove-duplicates",
-        action="store_true"
+        action="store_true",
+        help="Remove duplicate files"
     )
 
     args = parser.parse_args()
@@ -84,10 +112,16 @@ def main():
     errors = []
     hashes = defaultdict(list)
     inventory = []
+    cleanup_report = []
 
     max_bytes = MAX_SIZE_MB * 1024 * 1024
 
+    print("\n=== LOGO AUDIT ===\n")
+
+    # Validate all images and calculate hashes.
+
     for path in files:
+
         relative = path.as_posix()
         size = path.stat().st_size
 
@@ -97,6 +131,7 @@ def main():
 
         try:
             image_format, dimensions = validate_image(path)
+
         except Exception as error:
             errors.append(f"{relative}: {error}")
             continue
@@ -121,57 +156,46 @@ def main():
 
         print(f"OK: {relative}")
 
+    # Detect duplicates and select which file to keep.
 
-    # Detect and optionally remove duplicates.
     removed = set()
 
-    # Preferred formats: lower number wins.
-    format_priority = {
-        ".svg": 0,
-        ".png": 1,
-        ".webp": 2,
-        ".jpg": 3,
-        ".jpeg": 3,
-        ".gif": 4,
-        ".ico": 5,
-        ".bmp": 6,
-        ".tif": 7,
-        ".tiff": 7,
-    }
-
-    def duplicate_priority(path):
-        return (
-            format_priority.get(path.suffix.lower(), 99),
-            len(path.name),
-            path.name.lower(),
-            path.as_posix().lower()
-        )
+    print("\n=== DUPLICATE DETECTION ===\n")
 
     for digest, group in hashes.items():
 
         if len(group) < 2:
             continue
 
-        # Best candidate is always first.
-        ranked = sorted(group, key=duplicate_priority)
+        ranked = sorted(
+            group,
+            key=duplicate_priority
+        )
 
         keep = ranked[0]
-        duplicates = ranked[1:]
 
-        print("\nDUPLICATES FOUND:")
-        print(f"KEEP: {keep}")
+        print(f"\nKEEP: {keep}")
 
-        for path in duplicates:
-            print(f"DELETE: {path}")
+        for duplicate in ranked[1:]:
 
-        if args.remove_duplicates:
-            for duplicate in duplicates:
+            print(f"DUPLICATE: {duplicate}")
+
+            cleanup_report.append({
+                "kept": keep.as_posix(),
+                "deleted": duplicate.as_posix(),
+                "reason": "Identical SHA-256 content"
+            })
+
+            if args.remove_duplicates:
+
                 duplicate.unlink()
+
                 removed.add(duplicate)
+
                 print(f"REMOVED: {duplicate}")
 
+    # Generate inventory without deleted files.
 
-    # Generate inventory without removed files.
     inventory = [
         item for item in inventory
         if Path(item["path"]) not in removed
@@ -189,6 +213,7 @@ def main():
     ]
 
     for item in inventory:
+
         lines.append(
             f"| {item['path']} "
             f"| {item['format']} "
@@ -197,23 +222,63 @@ def main():
             f"| `{item['hash']}` |"
         )
 
+    # Add cleanup history to inventory.
+
+    lines.extend([
+        "",
+        "## Duplicate Cleanup Report",
+        ""
+    ])
+
+    if cleanup_report:
+
+        lines.extend([
+            "| Kept | Deleted | Reason |",
+            "|---|---|---|"
+        ])
+
+        for item in cleanup_report:
+
+            lines.append(
+                f"| {item['kept']} "
+                f"| {item['deleted']} "
+                f"| {item['reason']} |"
+            )
+
+    else:
+        lines.append("No duplicates found.")
+
     INVENTORY.write_text(
         "\n".join(lines) + "\n",
         encoding="utf-8"
     )
 
-    print("\nInventory generated!")
-    print(f"Logos: {len(inventory)}")
-    print(f"Duplicates removed: {len(removed)}")
+    # Final report.
+
+    print("\n=== SUMMARY ===")
+
+    print(f"Images scanned: {len(files)}")
+    print(f"Logos in inventory: {len(inventory)}")
+    print(f"Duplicate files found: {len(cleanup_report)}")
+    print(f"Duplicate files removed: {len(removed)}")
 
     if errors:
+
+        print("\n=== ERRORS ===")
+
         for error in errors:
             print(f"ERROR: {error}")
 
         raise SystemExit(1)
 
-    print("\nAll checks passed!")
+    if cleanup_report and not args.remove_duplicates:
+        print("\nDuplicates detected. Run with --remove-duplicates to clean them.")
+
+    print("\nInventory generated!")
+    print("Audit completed.")
 
 
 if __name__ == "__main__":
     main()
+
+
